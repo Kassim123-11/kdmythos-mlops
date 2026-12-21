@@ -28,6 +28,10 @@ env:
   # used locally, in CI and on Azure, so every environment serves the same
   # artefact. Set it in Settings > Secrets and variables > Actions > Variables.
   MODEL_HF_REPO: ${{ vars.MODEL_HF_REPO }}
+  # Dataset registry. Separate from the model repo: Hugging Face keeps
+  # models and datasets in different namespaces, and the evaluation needs
+  # the held-out rows, not the weights.
+  DATASET_HF_REPO: ${{ vars.DATASET_HF_REPO }}
   MODEL_NAME: KDMythos-S-124M
   MODEL_VERSION: "1.0.0"
 
@@ -144,14 +148,13 @@ jobs:
         run: |
           mkdir -p data
           python - <<'PY'
-          import os
+          import os, shutil
           from huggingface_hub import hf_hub_download
-          repo = os.environ["MODEL_HF_REPO"]
+          repo = os.environ["DATASET_HF_REPO"]
           path = hf_hub_download(repo, "training_data.jsonl", repo_type="dataset")
-          import shutil; shutil.copy(path, "data/training_data.jsonl")
-          print("dataset downloaded")
+          shutil.copy(path, "data/training_data.jsonl")
+          print(f"dataset downloaded from {repo}")
           PY
-        continue-on-error: true
 
       - name: Télécharger le modèle candidat
         run: |
