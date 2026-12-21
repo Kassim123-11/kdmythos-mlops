@@ -1,0 +1,45 @@
+# Environnements
+.venv/
+venv/
+env/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# Rapports de tests et de couverture (régénérés par la CI)
+.coverage
+coverage.xml
+pytest-report.xml
+htmlcov/
+
+# MLflow (base locale, régénérée par le job training)
+mlflow.db
+mlruns/
+mlartifacts/
+artifacts/
+
+# JMeter (sorties du job performance)
+results.jtl
+jmeter-report/
+jmeter.log
+
+# Journaux applicatifs
+api.log
+*.log
+
+# Paquet de déploiement
+release/
+
+# Secrets
+.env
+
+# Poids du modèle et données : ce sont des artefacts, pas des sources.
+# Ils sont récupérés depuis le registre (Hugging Face Hub) par la CI.
+model/
+data/
+*.safetensors
+*.bin
+*.pt

@@ -1,0 +1,7 @@
+-r requirements.txt
+mlflow
+pytest
+pytest-cov
+httpx
+ruff
+black

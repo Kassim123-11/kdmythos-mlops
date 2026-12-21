@@ -1,0 +1,9 @@
+{
+  "eval_loss": 1.7534676849842072,
+  "perplexity": 5.774592399597168,
+  "param_ratio": 0.3507093651787698,
+  "compression_factor": 2.851363833669689,
+  "valid_output_rate": 1.0,
+  "latency_p95_ms": 1318.2555999999295,
+  "latency_mean_ms": 1274.2444100000057
+}

@@ -1,0 +1,33 @@
+[tool.black]
+line-length = 88
+
+[tool.ruff]
+line-length = 88
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.coverage.run]
+source = ["app"]
+# Training and distillation scripts are excluded from coverage.
+#
+# They need a GPU and ~2 hours to execute, so a CPU test runner cannot
+# exercise them; counting them would report a coverage figure that says
+# nothing about how well the testable code is tested. The TP applies the
+# same exclusion to its own training script.
+#
+# They are still checked by Ruff, Black and SonarQube's static analysis.
+omit = [
+    "app/train.py",
+    "app/distill.py",
+]
+
+[tool.coverage.report]
+show_missing = true
+# Phase 1 criterion: SonarQube's Quality Gate requires >= 80%.
+fail_under = 80

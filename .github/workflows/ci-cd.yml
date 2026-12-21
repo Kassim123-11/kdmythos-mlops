@@ -1,0 +1,315 @@
+name: KDMythos MLOps CI-CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      run_training:
+        description: "Lancer une vraie distillation courte (phase 9)"
+        type: boolean
+        default: false
+      max_steps:
+        description: "Budget d'entraînement (pas d'optimisation)"
+        default: "50"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kdmythos-production
+  cancel-in-progress: false
+
+env:
+  PYTHON_VERSION: "3.11"
+  # Hugging Face repo acting as the model registry. The same identifier is
+  # used locally, in CI and on Azure, so every environment serves the same
+  # artefact. Set it in Settings > Secrets and variables > Actions > Variables.
+  MODEL_HF_REPO: ${{ vars.MODEL_HF_REPO }}
+  MODEL_NAME: KDMythos-S-124M
+  MODEL_VERSION: "1.0.0"
+
+jobs:
+
+  # ======================================================================
+  # JOB 1 : CODE QUALITY  --  Ruff + Black
+  # ======================================================================
+  quality:
+    name: Qualité du code
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Installer les outils
+        run: pip install ruff black
+
+      # Check only, never --fix: CI reports problems, it does not hide them.
+      - name: Ruff
+        run: ruff check .
+
+      - name: Black
+        run: black --check .
+
+  # ======================================================================
+  # JOB 2 : TESTS  --  Pytest + couverture
+  # ======================================================================
+  tests:
+    name: Tests unitaires
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Installer les dépendances
+        run: pip install -r requirements-dev.txt
+
+      # The model is patched in the API tests, so no weights are needed here.
+      - name: Pytest
+        run: |
+          python -m pytest -v \
+            --cov=app \
+            --cov-report=xml \
+            --junitxml=pytest-report.xml
+
+      - name: Conserver les rapports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: |
+            coverage.xml
+            pytest-report.xml
+
+  # ======================================================================
+  # JOB 3 : SONARQUBE  --  Quality Gate
+  # ======================================================================
+  sonarqube:
+    name: Analyse SonarQube
+    needs: [quality, tests]
+    runs-on: ubuntu-latest
+    # Skipped automatically when no SonarQube server is configured, so the
+    # chain still runs end to end for anyone cloning the repository.
+    if: ${{ github.event_name != 'pull_request' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-reports
+
+      - name: SonarQube Scan
+        if: ${{ env.SONAR_TOKEN != '' }}
+        uses: SonarSource/sonarqube-scan-action@v5
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+
+      - name: SonarQube non configuré
+        if: ${{ env.SONAR_TOKEN == '' }}
+        run: echo "SONAR_TOKEN absent — analyse ignorée."
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+
+  # ======================================================================
+  # JOB 4 : TRAINING  --  MLflow + porte de validation du modèle
+  # ======================================================================
+  training:
+    name: Validation du modèle
+    needs: sonarqube
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Installer les dépendances
+        run: pip install -r requirements-dev.txt
+
+      - name: Récupérer le jeu de données
+        run: |
+          mkdir -p data
+          python - <<'PY'
+          import os
+          from huggingface_hub import hf_hub_download
+          repo = os.environ["MODEL_HF_REPO"]
+          path = hf_hub_download(repo, "training_data.jsonl", repo_type="dataset")
+          import shutil; shutil.copy(path, "data/training_data.jsonl")
+          print("dataset downloaded")
+          PY
+        continue-on-error: true
+
+      - name: Télécharger le modèle candidat
+        run: |
+          python - <<'PY'
+          import os
+          from huggingface_hub import snapshot_download
+          repo = os.environ["MODEL_HF_REPO"]
+          snapshot_download(repo, local_dir="model")
+          print("model downloaded to ./model")
+          PY
+
+      - name: Évaluer et valider le modèle
+        env:
+          MODEL_PATH: model
+        run: python -m app.train
+
+      - name: Conserver les résultats MLflow
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mlflow-reports
+          path: |
+            mlflow.db
+            mlruns/
+            artifacts/
+
+      - name: Préparer le paquet applicatif
+        run: |
+          mkdir -p release
+          cp -r app release/
+          cp requirements.txt release/
+          cp -r model release/model
+
+      - name: Conserver le paquet validé
+        uses: actions/upload-artifact@v4
+        with:
+          name: application
+          path: release/
+
+  # ======================================================================
+  # JOB 5 : PERFORMANCE  --  JMeter
+  # ======================================================================
+  performance:
+    name: Tests de performance
+    needs: training
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Installer les dépendances
+        run: pip install -r requirements.txt
+
+      - name: Récupérer le paquet validé
+        uses: actions/download-artifact@v4
+        with:
+          name: application
+          path: release
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Installer JMeter
+        run: |
+          curl -fSL \
+            https://archive.apache.org/dist/jmeter/binaries/apache-jmeter-5.6.3.tgz \
+            -o jmeter.tgz
+          tar -xzf jmeter.tgz
+
+      - name: Démarrer FastAPI
+        env:
+          MODEL_PATH: release/model
+        run: |
+          nohup uvicorn app.main:app --host 127.0.0.1 --port 8000 > api.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fs http://localhost:8000/health; then exit 0; fi
+            sleep 2
+          done
+          echo "l'API n'a pas démarré"; cat api.log; exit 1
+
+      - name: Exécuter JMeter
+        run: |
+          apache-jmeter-5.6.3/bin/jmeter -n \
+            -t performance/test.jmx \
+            -l results.jtl \
+            -e -o jmeter-report
+
+      - name: Valider les performances
+        run: python performance/check_results.py
+
+      - name: Conserver les rapports de performance
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: performance-reports
+          path: |
+            results.jtl
+            jmeter-report/
+            api.log
+
+  # ======================================================================
+  # JOB 6 : DEPLOY  --  Azure App Service + smoke tests
+  # ======================================================================
+  deploy:
+    name: Déploiement Azure
+    needs: performance
+    runs-on: ubuntu-latest
+    if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Récupérer l'application validée
+        uses: actions/download-artifact@v4
+        with:
+          name: application
+          path: release
+
+      # The model is pulled from the registry at startup instead of being
+      # shipped in the package: a 500 MB payload makes every deploy slow
+      # and does not fit the free App Service tier.
+      - name: Alléger le paquet
+        run: rm -rf release/model
+
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Déployer sur Azure
+        uses: azure/webapps-deploy@v3
+        with:
+          app-name: ${{ vars.AZURE_WEBAPP_NAME }}
+          package: release
+
+      # Post-deploy verification. A deploy is not finished when the files
+      # land; it is finished when something has confirmed the new version
+      # actually serves traffic.
+      - name: Smoke tests
+        env:
+          APP_URL: ${{ vars.AZURE_WEBAPP_URL }}
+        run: |
+          curl --fail --retry 20 --retry-all-errors --retry-delay 15 \
+            "$APP_URL/health"
+
+          curl --fail "$APP_URL/metrics" > /dev/null
+
+          curl --fail -X POST "$APP_URL/predict" \
+            -H "Content-Type: application/json" \
+            -d '{"prompt":"The capital of France is","max_new_tokens":16}'
+
+          echo ""
+          echo "Déploiement vérifié."
