@@ -4,3 +4,4 @@ torch
 transformers
 prometheus-client
 prometheus-fastapi-instrumentator
+gunicorn
